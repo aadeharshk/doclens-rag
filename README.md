@@ -2,7 +2,9 @@
 
 Upload PDFs, Word files or text, ask questions in plain English, and get answers that **cite the exact passages** they came from. If the answer isn't in the documents, it says so instead of guessing.
 
-**Live demo:** [aadeharshk-doclens-rag-app-amj0er.streamlit.app](https://aadeharshk-doclens-rag-app-amj0er.streamlit.app) · **Stack:** Python, ChromaDB, all-MiniLM-L6-v2 embeddings (ONNX), BM25, LangChain text splitters, Groq (Llama 3.3 70B) with Gemini fallback, Streamlit
+**Live demo:** [aadeharshk-doclens-rag-app-amj0er.streamlit.app](https://aadeharshk-doclens-rag-app-amj0er.streamlit.app) · **Stack:** Python, ChromaDB (vector DB), all-MiniLM-L6-v2 embeddings (ONNX), BM25, LangChain text splitters, Groq (Llama 3.3 70B) with Gemini fallback, FastAPI, Docker, GitHub Actions, Streamlit
+
+Two ways to use it: a **Streamlit UI** (live demo) and a **production REST API** (FastAPI, containerised with Docker, with built-in monitoring).
 
 ## Results
 
@@ -42,13 +44,35 @@ Upload ─► load_file() ─► chunk_pages() ─► HybridIndex ────�
 
 All the core logic is in `rag/core.py` (~200 lines). `app.py` is only the UI.
 
+## REST API (FastAPI + Docker)
+
+```bash
+docker build -t doclens-rag .
+docker run -p 8000:8000 -e GROQ_API_KEY=your_key doclens-rag
+# interactive docs: http://localhost:8000/docs
+```
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Liveness check: indexed files and chunk count (also used by the Docker `HEALTHCHECK`) |
+| `POST /documents` | Upload PDF, DOCX, TXT or MD files and rebuild the index (unsupported types return 415) |
+| `POST /query` | `{"question": "...", "k": 4, "mode": "vector"}` returns the answer, provider, numbered sources with `cited` flags, and retrieval and total latency |
+| `GET /metrics` | **Monitoring:** request count, p50/p95 retrieval and end-to-end latency, refusal rate, LLM error rate |
+
+Production touches: request validation with Pydantic (bad input returns 422), structured logs for every query (latency, citations, refusals), a non-root container user, the embedding model baked in at build time so the first request isn't slow, and an LLM fallback chain (Groq, then Gemini, otherwise 503).
+
+Measured in the container on CPU: **~200 ms retrieval latency** (p50) over the sample index.
+
+**CI (GitHub Actions, Linux):** every push runs the tests and the retrieval evaluation, builds the Docker image, starts the container and smoke-tests `/health`, `/query` and `/metrics`.
+
 ## Run locally
 
 ```bash
 pip install -r requirements.txt
 cp .streamlit/secrets.example.toml .streamlit/secrets.toml   # add a free Groq or Gemini key
 streamlit run app.py
-pytest -q                                                    # 3 tests
+pytest -q                                                    # 7 tests (core + API)
+uvicorn api:app --reload                                     # REST API on :8000
 python -m eval.evaluate_retrieval                            # regenerates eval/results.json
 ```
 
